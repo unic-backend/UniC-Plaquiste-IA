@@ -5,6 +5,7 @@
 > - Plaques 2 m × 1,20 m par défaut (4 500 ; hydrofuge 5 500) ; barres 2,80 m ; vis par paquet de 1 000 ; bande en rouleau de 150 m.
 > - Faux plafond : fourrures tous les 0,50 m ; tiges 0,30 m du mur puis 0,90 m. Cloison : montant tous les 0,60 m.
 > - Électricité / clim : conseil seulement, jamais chiffré.
+> - Isolation phonique (bureaux) : voir § « Acoustique Placo » (grep), valeurs de L'Intégrale Placo 06/2025, jamais de mémoire.
 > - Détail : § Prix (l.6), § Règles (l.102), § Outils (l.169), § Méthode (l.188). Chercher avec grep, ne pas tout lire.
 
 Source : sauvegarde du **8/11/2026 20:17 UTC** (prix et règles donnés par le patron dans l'appli). Aucun nom ni coordonnée de client ici.
@@ -228,6 +229,32 @@ Ce que j'applique à mon travail, aux agents planifiés d'UniC et à UniC IA :
 9. **Tout ce que l'agent écrit comme code est à tenir pour douteux** : exécution à part, dégâts possibles limités, une tâche par bac à sable.
 
 Non retenu : passer nos agents sur Claude Managed Agents (facturé à l'usage, clé API à gérer) : nos tâches planifiées font le même travail dans l'abonnement.
+
+## Acoustique Placo (L'Intégrale Placo, édition juin 2025, lue le 29/11/2026)
+
+Source : catalogue complet du patron (468 pages, dans son Drive : « PLACO_INTEGRALE_01-2025_WEB_PaP.pdf »). Pages = pages du PDF.
+Valeurs Placo (essais ou simulations du fabricant) : ce sont des performances de paroi en laboratoire ; sur chantier, l'isolement
+réel entre deux pièces est plus bas à cause des transmissions latérales (plafond, jonctions, porte). Aucun prix ici.
+
+- **Objectif bureaux** (NF S 31-080, niveau très performant, DnT,A) : bureau individuel ou collectif 45 dB ; espace ouvert 40 ;
+  salle de réunion 50 (p. 25).
+- **Cloisons Placostil, RA en dB** (p. 191) : 72/48 1×BA13 + laine 45 mm = 39 (Placo Phonique : 42) ; 98/48 2×BA13 + laine 45 = 47
+  (Phonique : 52) ; 120/70 2×BA13 + laine 70 = 50 (Phonique : 53) ; 140/90 2×BA13 + laine 85 = 51 (Phonique : 54) ;
+  150/100 2×BA13 + laine 100 = 52 (Phonique : 55). Sans laine : 72/48 = 33, 98/48 = 40. Entraxe 0,40 m : −1 dB.
+- **Solutions bureaux Placo** (p. 25) : 98/62 BA 18S + laine 60 = 47 ; 98/48 BA 25 + laine 45 = 48 ; 100/62 Duo'Tech 19 + laine 60 = 52 ;
+  SAA 120 Duo'Tech 25 + laine 70 = 61. Séparatives (p. 26-27) : SAA 140 = 63 ; SAD/SAA 160 = 66.
+- **Plafond et plénum** (plafond Placostil à 30 cm sous dalle, Dn,f,w + C, p. 100) : plafond filant 1×BA13 = 43 dB (cloison < 39) ;
+  filant + laine 100 mm = 49 (cloison 39 à 45) ; plafond interrompu + suspentes Winfix dB + laine 100 = 58 (cloison 45 à 55) ;
+  plafond posé après la cloison, 2×BA13 + laine 100 = 61 (cloison > 55).
+- **Règles de pose** : cloison RA > 40 dB → la monter avant les doublages, recouper le plafond et amortir le plénum avec de la laine
+  minérale (p. 194). Séparatives SAA/SAD : de gros œuvre à gros œuvre (dalle à dalle) ; étanchéité à l'air en périphérie : bandes
+  et enduit en tête et sur les côtés, joint mastic souple ou mortier adhésif sous les plaques en pied (p. 219). Laine de verre ou de roche :
+  même résultat acoustique ; ce qui compte : nombre/type de plaques, épaisseur de laine, ossature (double ossature indépendante = mieux).
+- **Doublage d'un mur existant** (ossature M 48 + laine 45 mm, tableau Glasroc H Ocean 18S, p. 366) : sur parpaing creux 20 cm,
+  +18 dB avec 1 plaque, +23 dB avec 2 plaques ; ossature M 70 + laine 70 : +21 / +25.
+- **Portes** : non traitées par Placo. Prévoir à part une porte acoustique ou des joints (seuil automatique, joints périphériques).
+- **Cas en cours : bureau de direction d'une entreprise (visite à faire)** : piste = cloison 98/48 2× Placo Phonique + laine 45 (52 dB), montée jusqu'à la dalle
+  ou plafond interrompu + laine 100, mastic périphérique, porte acoustique. Devis seulement après les mesures de la visite.
 
 ## Mise à jour
 Quand les prix changent : appli › Paramètres › Sauvegardes › « Sauvegarder maintenant », télécharger le `.zip`, le joindre à une session Claude Code, puis « mets à jour docs/MEMOIRE-CLAUDE.md ».
