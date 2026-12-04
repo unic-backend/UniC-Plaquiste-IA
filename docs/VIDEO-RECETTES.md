@@ -87,6 +87,32 @@ Vérité partout : un chiffre vient de la demande ou d'une source sûre ; s'il i
 
 Vaut pour toute vidéo, d'UniC ou personnelle (anniversaire, famille, sport, autre métier) : seuls les faits et les médias changent, ils viennent du patron.
 
+## Vidéo « UGC » avec l'IA (apprise le 04/12/2026 : kit gratuit de @Heatscales, heatugckit.pages.dev, page promotionnelle)
+
+But : une vidéo verticale courte, façon « une personne parle à son téléphone ». Les étapes, dans l'ordre :
+1. **Personnage** : générer 4 images (Google AI Studio, Leonardo ou Bing Image Creator), en garder UNE, et la réutiliser comme
+   référence pour toutes les vidéos : le visage ne change plus. Prompt type : selfie spontané, 9:16, lumière de fenêtre, peau
+   réaliste, « Not studio, not glossy. »
+2. **Script** (Claude) : 20 s maximum, 55 mots maximum. Structure : accroche de 2 s, problème, essai, résultat, appel doux.
+   Ton parlé, et 3 accroches au choix.
+3. **Voix** : synthèse vocale (ElevenLabs gratuit, CapCut ou voix du téléphone), vitesse 1,0 à 1,05, « comme à un ami »,
+   jamais une voix d'annonceur. Export en MP3.
+4. **Animation et lèvres** : image vers vidéo (Kling, Hailuo, Pika, crédits gratuits du jour), clips de 5 à 10 s, synchronisés
+   sur le MP3. Prompt : la personne parle à la caméra, petits mouvements de tête, clignements, léger tremblement du téléphone,
+   un seul plan, sans coupe, visage identique à la référence.
+5. **Montage** (CapCut) : couper les silences de plus de 0,5 s, 2 ou 3 gros plans du sujet, musique vers 10 %, sous-titres,
+   export 1080 × 1920.
+
+Économiser les crédits : même image de référence partout, clips courts assemblés au montage, 2 ou 3 outils en rotation,
+générations groupées le jour où les crédits reviennent. Les offres « gratuites » changent souvent : vérifier avant.
+
+**Règles UniC** (elles passent avant la recette) :
+- Toujours signaler le contenu IA (étiquette TikTok, Instagram, YouTube, X).
+- Jamais de faux client ni de faux avis : un personnage IA ne se présente pas comme un client satisfait. Les avis restent de
+  vrais avis Google.
+- Pour UniC, ce format sert à expliquer (conseils, avant/après réels, offre), avec une voix qui dit qui parle.
+- Aucune affirmation non vérifiée (prix, délais, garanties).
+
 ## Écartés (et pourquoi)
 - Usage commercial interdit : video-talkcraft, anything2explainer (PolyForm Noncommercial), video-editor-skills (DaVinci payant, non commercial).
 - Remotion : licence payante au-delà de 3 personnes dans l'entreprise. OpenMontage (AGPL) : lu pour apprendre, aucun code repris.
