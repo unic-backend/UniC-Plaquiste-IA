@@ -113,3 +113,10 @@ def test_les_conseils_de_montage_accompagnent_le_scenario(monkeypatch):
     p = vs.plan(None, "Une vidéo sur un chantier de plâtrerie", "vertical")
     assert p["spec"]["theme"] == "chantier"
     assert "Conseil de montage : Les scènes 1 à 3 sont toutes du texte" in p["note"]      # le conseil accompagne le scénario, avant de lancer
+
+
+def test_scenariste_connait_le_style_ugc():
+    """Recette « UGC » apprise le 04/12/2026 : format court, structure en 5 temps, sans faux client."""
+    from app import video_studio as vs
+    assert "UGC" in vs.SYSTEM and "55 mots" in vs.SYSTEM and "appel doux" in vs.SYSTEM
+    assert "ne se dit jamais client" in vs.SYSTEM and "VÉRITÉ" in vs.SYSTEM
