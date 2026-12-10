@@ -70,6 +70,11 @@ def test_seul_claude_peut_s_inscrire_et_se_faire_rediriger(c):
     assert c.post("/oauth/register", json={"redirect_uris": ["https://pirate.example/cb"]}).status_code == 400
     assert c.post("/oauth/register", json={"redirect_uris": ["http://claude.ai/cb"]}).status_code == 400
     assert c.post("/oauth/register", json={"redirect_uris": ["https://claude.ai.pirate.example/cb"]}).status_code == 400
+    # Claude Code sur le PC : retour vers l'ordinateur lui-même seulement (jamais un autre site en http)
+    assert c.post("/oauth/register", json={"redirect_uris": ["http://localhost:53682/callback"]}).status_code == 201
+    assert c.post("/oauth/register", json={"redirect_uris": ["http://127.0.0.1:8765/callback"]}).status_code == 201
+    assert c.post("/oauth/register", json={"redirect_uris": ["http://localhost.pirate.example/cb"]}).status_code == 400
+    assert c.post("/oauth/register", json={"redirect_uris": ["http://pirate.example/cb"]}).status_code == 400
     ok = c.post("/oauth/register", json={"redirect_uris": [REDIRECT], "client_name": "Claude"})
     assert ok.status_code == 201 and ok.json()["client_id"].startswith("claude-")
     assert c.get("/oauth/authorize", params=_auth_params(redirect_uri="https://pirate.example/cb")).status_code == 400
@@ -120,3 +125,17 @@ def test_connecteur_se_coupe_d_un_reglage(c):
     assert "coupé" in _code(c).text
     c.put("/api/claude-connector", headers=H, json={"enabled": True})
     assert _rpc(c, tok, "ping").json()["result"] == {}
+
+
+def test_claude_code_sur_le_pc_se_connecte(c):
+    local = "http://localhost:53682/callback"
+    page = c.get("/oauth/authorize", params=_auth_params(redirect_uri=local))
+    assert page.status_code == 200 and "http://localhost:*" in page.headers["content-security-policy"]
+    r = c.post("/oauth/authorize", data={**_auth_params(redirect_uri=local), "email": "patron@exemple.com",
+                                         "password": "Connecteur-Claude-1"}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith(local + "?code=")
+    code = parse_qs(urlparse(r.headers["location"]).query)["code"][0]
+    t = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "redirect_uri": local,
+                                     "code_verifier": VERIFIER})
+    assert t.status_code == 200
+    assert _rpc(c, t.json()["access_token"], "ping").json()["result"] == {}

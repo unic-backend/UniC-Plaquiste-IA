@@ -9,7 +9,8 @@ Règles (AGENTS.md) :
   publié, payé, supprimé ni planifié depuis Claude. Ces gestes restent des clics du patron dans l'appli.
 - Les outils sont ceux de l'assistant (`agent.AgentSession`) : un seul moteur, pas de second calcul ni de second PDF.
 - Le connecteur se coupe d'un réglage (`claude_connector` = « 0 ») : `/mcp` répond alors 403.
-- Seules les adresses de retour de Claude (claude.ai, claude.com) sont acceptées : un autre site ne peut pas obtenir de jeton.
+- Seules les adresses de retour de Claude (claude.ai, claude.com) et celle de l'ordinateur lui-même (Claude Code sur le PC,
+  `http://localhost`) sont acceptées : un autre site ne peut pas obtenir de jeton.
 """
 from __future__ import annotations
 
@@ -40,6 +41,8 @@ api_router = APIRouter(tags=["claude"])   # réglage, derrière le code d'accès
 SETTING_KEY = "claude_connector"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 REDIRECT_HOSTS = ("claude.ai", "claude.com")   # retour OAuth : Claude seulement
+# Claude Code installé sur le PC revient vers l'ordinateur lui-même (« loopback », RFC 8252) : seule cette machine reçoit le code.
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1")
 CODE_SECONDS = 300
 _MAX_FAILS, _WINDOW = 10, 600.0
 
@@ -225,6 +228,8 @@ def redirect_ok(uri: str) -> bool:
     except ValueError:
         return False
     host = (u.hostname or "").lower()
+    if u.scheme == "http" and host in LOOPBACK_HOSTS:   # Claude Code sur le PC du patron
+        return True
     return u.scheme == "https" and any(host == h or host.endswith("." + h) for h in REDIRECT_HOSTS)
 
 
@@ -236,7 +241,7 @@ async def register(request: Request):
         body = {}
     uris = body.get("redirect_uris") if isinstance(body, dict) else None
     if not isinstance(uris, list) or not uris or not all(isinstance(u, str) and redirect_ok(u) for u in uris):
-        return JSONResponse({"error": "invalid_redirect_uri", "error_description": "Seul Claude (claude.ai) peut se connecter."},
+        return JSONResponse({"error": "invalid_redirect_uri", "error_description": "Seul Claude (claude.ai ou Claude Code sur ton PC) peut se connecter."},
                             status_code=400)
     return JSONResponse({"client_id": "claude-" + secrets.token_urlsafe(12), "client_id_issued_at": int(time.time()),
                          "redirect_uris": uris, "token_endpoint_auth_method": "none",
@@ -257,7 +262,7 @@ def _page(title: str, inner: str, status: int = 200) -> HTMLResponse:
     doc = (f"<!doctype html><html lang='fr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
            f"<title>{html.escape(title)}</title><style>{css}</style></head><body><div class='c'>{inner}</div></body></html>")
     # le formulaire renvoie vers Claude après connexion : la redirection doit être permise par la politique de sécurité
-    csp = ("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai https://*.claude.ai "
+    csp = ("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://claude.ai https://*.claude.ai http://localhost:* http://127.0.0.1:* "
            "https://claude.com https://*.claude.com; frame-ancestors 'none'; base-uri 'none'")
     return HTMLResponse(doc, status_code=status, headers={"Content-Security-Policy": csp, "Cache-Control": "no-store"})
 
@@ -266,7 +271,7 @@ def _check_auth_params(p: dict) -> str | None:
     if p.get("response_type") != "code":
         return "Demande invalide (type de réponse)."
     if not redirect_ok(p.get("redirect_uri", "")):
-        return "Seul Claude (claude.ai) peut se connecter à UniC IA."
+        return "Seul Claude (claude.ai ou Claude Code sur ton PC) peut se connecter à UniC IA."
     if p.get("code_challenge_method") != "S256" or len(p.get("code_challenge", "")) < 43:
         return "Demande invalide (PKCE manquant)."
     return None
