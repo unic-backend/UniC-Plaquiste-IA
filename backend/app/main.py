@@ -25,6 +25,7 @@ from app.api_voice import router as voice_router
 from app.api_website import router as website_router
 from app.api_code import router as code_router
 from app.api_formation import router as formation_router
+from app.mcp_server import api_router as claude_api_router, router as claude_router
 from app import ratelimit
 from app.config import settings
 from app.database import Base, SessionLocal, engine, ensure_columns, ensure_indexes
@@ -53,10 +54,10 @@ def _token_ok(given: str) -> bool:
     """Jeton de connexion e-mail + mot de passe (même en-tête que le code d'accès)."""
     if not given.startswith("uat_"):
         return False
-    from app import auth
+    from app import auth, mcp_server
     db = SessionLocal()
     try:
-        return auth.token_valid(db, given)
+        return auth.token_valid(db, given) and not mcp_server.claude_only(db, given)   # le jeton de Claude n'ouvre que /mcp
     except Exception:
         return False
     finally:
@@ -268,6 +269,8 @@ app.include_router(voice_router, prefix="/api")
 app.include_router(website_router, prefix="/api")
 app.include_router(code_router, prefix="/api")
 app.include_router(formation_router, prefix="/api")
+app.include_router(claude_api_router, prefix="/api")
+app.include_router(claude_router)   # connecteur Claude : /mcp et OAuth, hors /api (protégés par leur propre jeton)
 
 
 def startup():
