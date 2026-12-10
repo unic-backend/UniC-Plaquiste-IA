@@ -643,7 +643,8 @@ def _calc_defaults(db: Session) -> dict:
 
 def _calc_for(db: Session, text: str):
     """Méthode UniC (ratios du propriétaire) si demandée, sinon calcul générique."""
-    if metier.UNIC_METHOD_RE.search(text):
+    # ratios UniC = cloisons : « méthode unic plafond 4x4 » reste un faux plafond (avant : calcul de cloison)
+    if metier.UNIC_METHOD_RE.search(text) and calc.detect_calc_kind(text) in (None, "partition", "a_preciser", "surface"):
         res = metier.calculate_unic_from_text(text)
         if res is not None:
             return res
