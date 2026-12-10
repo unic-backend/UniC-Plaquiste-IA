@@ -41,6 +41,7 @@ const Atelier = lazyPage(() => import("./Atelier"), "Atelier");
 const UniCCode = lazyPage(() => import("./UniCCode"), "UniCCode");
 import { ConvMenu } from "./ConvTools";
 const Higgsfield = lazyPage(() => import("./Higgsfield"), "Higgsfield");
+const ClaudeConnecteur = lazyPage(() => import("./ClaudeConnecteur"), "ClaudeConnecteur");
 const Chantiers = lazyPage(() => import("./Chantiers"), "Chantiers");
 import { useBackHandler, useScrollMemory } from "./navMemory";
 import { AUTO_KEY, getBriefingTime, listenBriefingTap, scheduleBriefing } from "./briefingPlan";
@@ -1794,6 +1795,7 @@ const HUB: { title: string; items: HubItem[] }[] = [
       { to: "/reseaux", title: "Réseaux & avis", text: "Publications, avis Google, site" },
       { to: "/voix", title: "Voix", text: "Écouter les réponses : voix du téléphone, ElevenLabs, ta voix" },
       { to: "/higgsfield", title: "Higgsfield", text: "Créer des images (rendus de pièces, styles) depuis la conversation" },
+      { to: "/claude", title: "Claude", text: "Brancher Claude (claude.ai, téléphone, ordinateur) sur UniC IA" },
     ],
   },
   {
@@ -2413,6 +2415,7 @@ export default function App() {
         <Route path="/memoire" element={<Memoire />} />
         <Route path="/voix" element={<Voix />} />
         <Route path="/higgsfield" element={<Higgsfield />} />
+        <Route path="/claude" element={<ClaudeConnecteur />} />
         <Route path="/journal" element={<Journal />} />
         <Route path="/couts" element={<Couts />} />
         <Route path="/google" element={<FicheGoogle />} />
