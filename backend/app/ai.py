@@ -39,7 +39,7 @@ _SECRET_RE = re.compile(r"\b(?:sk|vk|ghp|github_pat)[-_][A-Za-z0-9_\-]{8,}")
 
 def server_reason(exc: Exception, limit: int = 110) -> str:
     """Raison donnée par le serveur du fournisseur, courte et sans aucune clé : pour que le patron voie la vraie cause."""
-    status = getattr(exc, "status_code", None)
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
     text = re.sub(r"\s+", " ", str(getattr(exc, "message", "") or exc)).strip()
     text = _SECRET_RE.sub("…", text)
     text = text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -54,7 +54,7 @@ def classify_exc(exc: Exception) -> str:
     réessayé au message suivant. Une erreur de requête (400/404/422) ou un refus ne sera pas résolu
     par un autre fournisseur.
     """
-    status = getattr(exc, "status_code", None)
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
     msg = str(getattr(exc, "message", "") or exc).lower()
     name = type(exc).__name__.lower()
     if status == 429 or "rate limit" in msg or "rate_limit" in msg or "too many requests" in msg:
@@ -111,8 +111,18 @@ class AIProvider:
 
 
 class CloudAIProvider(AIProvider):
+    """OpenAI-compatible : mêmes outils UniC, avec exécution locale et résultats vérifiables."""
+
     id = "cloud"
     kind = "chat"
+    MAX_ROUNDS = 8
+
+    @staticmethod
+    def uses_responses(model: str) -> bool:
+        # GPT-6 appelle les fonctions via Responses. Les alias pro historiques ci-dessous
+        # sont aussi documentés Responses-only ; leur disponibilité relève du compte API.
+        # Les autres modèles/endpoints OpenAI-compatibles gardent Chat Completions.
+        return bool(re.match(r"^(?:gpt-6(?:[.-]|$)|(?:gpt-5-pro|o3-pro)(?:-|$))", model or ""))
 
     def health(self) -> dict:
         ok = bool(settings.openai_api_key)
@@ -125,26 +135,145 @@ class CloudAIProvider(AIProvider):
         }
 
     def complete(self, messages: list[dict], **kwargs) -> AIResult:
+        model = kwargs.get("model") or settings.openai_model
         if not settings.openai_api_key:
-            return AIResult("", self.id, settings.openai_model, False, "not_configured")
-        url = settings.openai_base_url.rstrip("/") + "/chat/completions"
+            return AIResult("", self.id, model, False, "OPENAI_API_KEY absent.", error_kind="auth")
+        responses = self.uses_responses(model)
+        url = settings.openai_base_url.rstrip("/") + ("/responses" if responses else "/chat/completions")
         headers = {"Authorization": f"Bearer {settings.openai_api_key}", "Content-Type": "application/json"}
+        history = [{k: v for k, v in m.items() if k != "cache"} for m in messages]
         payload = {
-            "model": kwargs.get("model") or settings.openai_model,
-            "messages": messages,
-            "temperature": kwargs.get("temperature", 0.2),
+            "model": model,
+            "input" if responses else "messages": history,
         }
-        if kwargs.get("tools"):
-            payload["tools"] = kwargs["tools"]
+        # Les modèles de raisonnement refusent temperature et l'ancien max_tokens.
+        reasoning = bool(re.match(r"^(?:gpt-[5-9](?:[.-]|$)|o[1-9](?:[.-]|$))", model or ""))
+        token_key = "max_output_tokens" if responses else "max_completion_tokens" if reasoning else "max_tokens"
+        payload[token_key] = kwargs.get("max_tokens", 8000)
+        if responses:
+            # Rejeu stateless dans CET appel : aucune réponse stockée côté API, aucun
+            # previous_response_id. Le raisonnement chiffré reste opaque et n'est pas journalisé.
+            payload.update(store=False, include=["reasoning.encrypted_content"])
+        elif not reasoning:
+            payload["temperature"] = kwargs.get("temperature", 0.2)
+        tools, names = [], set()
+        for tool in kwargs.get("tools") or []:
+            if not isinstance(tool, dict):
+                continue
+            fn = tool.get("function") if isinstance(tool.get("function"), dict) else {
+                "name": tool.get("name"), "description": tool.get("description", ""),
+                "parameters": tool.get("input_schema") or tool.get("parameters") or {"type": "object", "properties": {}},
+                "strict": False,  # schémas UniC existants : leurs arguments facultatifs restent facultatifs
+            }
+            if isinstance(fn, dict) and fn.get("name"):
+                fn = dict(fn)
+                fn.setdefault("strict", False)
+                tools.append({"type": "function", **fn} if responses else {"type": "function", "function": fn})
+                names.add(fn["name"])
+        handler = kwargs.get("tool_handler")
+        if tools and handler is not None:
+            payload["tools"], payload["parallel_tool_calls"] = tools, False
+        else:
+            names.clear()
+        used: list[str] = []
+        tally: list[dict] = []
+        completed: dict[str, tuple[str, str]] = {}
+        rounds = max(1, min(16, int(kwargs.get("max_rounds") or self.MAX_ROUNDS)))
+        raw = {"tools_used": used, "usage": tally, "sources": []}
         try:
-            with httpx.Client(timeout=60) as client:
-                r = client.post(url, headers=headers, json=payload)
-                r.raise_for_status()
-                data = r.json()
-            text = data["choices"][0]["message"].get("content") or ""
-            return AIResult(text, self.id, payload["model"], True, raw=data)
+            with httpx.Client(timeout=180) as client:
+                for turn in range(rounds + 1):
+                    cb = STREAM_CB.get()
+                    if cb is not None:
+                        cb({"t": "status", "text": "OpenAI travaille sur le dossier UniC…"})
+                    if turn == rounds and payload.get("tools"):
+                        payload["tool_choice"] = "none"   # un dernier appel pour expliquer les résultats, sans autre action
+                    r = client.post(url, headers=headers, json=payload)
+                    r.raise_for_status()
+                    data = r.json()
+                    u = data.get("usage") or {}
+                    if u:
+                        cached = int((u.get("input_tokens_details" if responses else "prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                        tally.append({"input": max(0, int(u.get("input_tokens" if responses else "prompt_tokens") or 0) - cached),
+                                      "output": int(u.get("output_tokens" if responses else "completion_tokens") or 0), "cache_read": cached,
+                                      "cache_write": 0, "web": 0})
+                    if responses:
+                        output = data.get("output") or []
+                        if not isinstance(output, list) or any(not isinstance(item, dict) for item in output):
+                            raise ValueError("Réponse OpenAI mal formée.")
+                        contents = [c for item in output if item.get("type") == "message" for c in item.get("content") or []]
+                        refused = any(c.get("type") == "refusal" for c in contents)
+                        if refused or (data.get("incomplete_details") or {}).get("reason") == "content_filter":
+                            return AIResult("", self.id, model, False, "refusal", raw=raw, error_kind="refusal")
+                        if data.get("error"):
+                            error = data["error"]
+                            raise RuntimeError(str(error.get("code") or "") + ": " + str(error.get("message") or "Échec du fournisseur."))
+                        if data.get("status") != "completed":
+                            # Une fonction partiellement générée n'est jamais exécutée, même
+                            # si ses arguments paraissent décodables. Pas de relance payante.
+                            return AIResult("", self.id, model, False,
+                                            "Réponse OpenAI incomplète ou interrompue ; aucun nouvel outil n'a été exécuté.",
+                                            raw=raw, error_kind="request")
+                        functions = [item for item in output if item.get("type") == "function_call"]
+                        if any(item.get("status") not in (None, "completed") for item in functions):
+                            raise ValueError("Appel d'outil incomplet.")
+                        calls = [{"id": item.get("call_id"), "type": "function", "function": {
+                            "name": item.get("name"), "arguments": item.get("arguments")}} for item in functions]
+                        # Tous les items sont nécessaires : reasoning.encrypted_content,
+                        # message.phase, function_call et leurs identifiants restent intacts.
+                        history.extend(output)
+                        final = [item for item in output if item.get("type") == "message" and item.get("phase") == "final_answer"]
+                        if final:
+                            contents = [c for item in final for c in item.get("content") or []]
+                        text = "\n".join(c.get("text") or "" for c in contents if c.get("type") == "output_text")
+                    else:
+                        message = data["choices"][0]["message"]
+                        refused = bool(message.get("refusal"))
+                        calls = message.get("tool_calls") or []
+                        text = message.get("content") or ""
+                        if calls:
+                            history.append({"role": "assistant", "content": message.get("content"), "tool_calls": calls})
+                    if refused:
+                        return AIResult("", self.id, model, False, "refusal", raw=raw, error_kind="refusal")
+                    if not calls:
+                        return AIResult(text, self.id, str(data.get("model") or model), bool(text),
+                                        "" if text else "Réponse OpenAI vide.", raw=raw)
+                    if turn == rounds:
+                        return AIResult("", self.id, model, False,
+                                        "La limite d'étapes est atteinte ; les actions déjà effectuées restent enregistrées.", raw=raw)
+                    for call in calls:
+                        call_id = str(call.get("id") or "")
+                        fn = call.get("function") or {}
+                        name, arguments = str(fn.get("name") or ""), str(fn.get("arguments") or "{}")
+                        signature = name + "\n" + arguments
+                        if not call_id:
+                            raise ValueError("Appel d'outil sans identifiant.")
+                        if call_id in completed:
+                            previous, result = completed[call_id]
+                            if previous != signature:
+                                raise ValueError("Identifiant d'outil réutilisé pour une autre action.")
+                        else:
+                            try:
+                                args = json.loads(arguments)
+                            except (ValueError, TypeError):
+                                args = None
+                            if call.get("type") != "function" or name not in names or handler is None:
+                                out = {"error": "Outil non autorisé pour cette demande."}
+                            elif not isinstance(args, dict):
+                                out = {"error": "Arguments invalides : un objet JSON est requis."}
+                            else:
+                                if cb is not None:
+                                    cb({"t": "status", "text": TOOL_LABELS.get(name, "Je travaille…")})
+                                used.append(name)   # avant exécution : même une erreur ne doit pas faire rejouer l'action
+                                out = handler(name, args)
+                            result = json.dumps(out, ensure_ascii=False, default=str)[:20000]
+                            completed[call_id] = signature, result
+                        history.append({"type": "function_call_output", "call_id": call_id, "output": result} if responses else
+                                       {"role": "tool", "tool_call_id": call_id, "content": result})
         except Exception as exc:
-            return AIResult("", self.id, settings.openai_model, False, str(exc))
+            return AIResult("", self.id, model, False, "OpenAI : " + server_reason(exc), raw=raw,
+                            error_kind=classify_exc(exc))
+        return AIResult("", self.id, model, False, "Réponse OpenAI indisponible.", raw=raw)
 
 
 class LocalAIProvider(AIProvider):
@@ -186,6 +315,20 @@ STREAM_CB: ContextVar = ContextVar("unic_stream_cb", default=None)
 ROUNDS: ContextVar = ContextVar("unic_tool_rounds", default=0)   # tours d'outils permis pour CET appel (0 = valeur du fournisseur)
 
 STREAM_SINK: ContextVar = ContextVar("unic_stream_sink", default=None)  # où vont les événements (posé par l'API)
+CHAT_ENGINE: ContextVar[str] = ContextVar("unic_chat_engine", default="auto")
+ENGINE_IDS = ("auto", "claude", "openai")
+
+
+@contextmanager
+def engine_context(engine: str):
+    """Choix du patron pour CETTE demande, isolé entre conversations et réinitialisé à la sortie."""
+    if engine not in ENGINE_IDS:
+        raise ValueError("Moteur inconnu.")
+    tok = CHAT_ENGINE.set(engine)
+    try:
+        yield
+    finally:
+        CHAT_ENGINE.reset(tok)
 
 
 class Cancelled(BaseException):
@@ -405,7 +548,7 @@ class ClaudeAIProvider(AIProvider):
             try:
                 resp = self._run(client, params, handler, used)
             except Exception as exc:
-                if not web:
+                if not web or used:
                     raise
                 # la recherche Internet est refusée (non activée sur le compte Anthropic ?) : on répond sans elle
                 logger.warning("Recherche Internet refusée (modèle %s) : %s", model, explain_error(exc))   # visible : sans trace, l'IA disait « pas d'accès à Internet » sans raison connue
@@ -559,7 +702,7 @@ class VibecodeAIProvider(AIProvider):
             except Exception as exc:
                 import anthropic
                 rich = any(k in params for k in ("output_config", "thinking", "tools"))
-                if not (rich and isinstance(exc, anthropic.BadRequestError)):
+                if used or not (rich and isinstance(exc, anthropic.BadRequestError)):
                     raise
                 # Le relais rejette une option avancée : UN seul réessai en requête minimale (texte seul).
                 logger.debug("vibecode : option avancée refusée (%s), réessai en requête minimale", type(exc).__name__)
@@ -724,6 +867,10 @@ def provider_chain(deep: bool = False) -> list[AIProvider]:
     juste après ; puis les secours locaux (PC, modèle local, OpenAI-compatible). Seuls les fournisseurs configurés sont gardés."""
     if not settings.llm_enabled:
         return []
+    selected = CHAT_ENGINE.get()
+    if selected != "auto":
+        provider = PROVIDERS["cloud" if selected == "openai" else "claude"]
+        return [provider] if provider.health()["available"] else []
     order = ["claude", "vibecode", "pc", "local", "cloud"]
     return [PROVIDERS[k] for k in order if PROVIDERS[k].health()["available"]]
 
@@ -759,7 +906,7 @@ def chat_complete(messages: list[dict], deep: bool = False, web: bool = False, t
     for provider in provider_chain(deep):
         if provider.id == "vibecode" and skip_vibecode:
             continue   # l'échec précédent ne justifiait pas un appel payant (requête refusée, refus, erreur inconnue)
-        if provider.id == "claude" and has_vibecode and _cooldown_active("claude"):
+        if provider.id == "claude" and CHAT_ENGINE.get() == "auto" and has_vibecode and _cooldown_active("claude"):
             last = AIResult("", "claude", settings.anthropic_model, False, "cooldown_quota", error_kind="quota")
             continue   # crédit/auth récent + relais configuré : on ne martèle pas l'officiel, le relais prend le relais
         if provider.id not in ("claude", "vibecode"):   # les autres moteurs ne connaissent ni le cache ni plusieurs messages « system » : un seul, sans marque
@@ -792,8 +939,18 @@ def chat_complete(messages: list[dict], deep: bool = False, web: bool = False, t
                 opts["tools"], opts["tool_handler"] = None, None
             opts.setdefault("max_tokens", 16000 if deep else 8000)
             # « web » ignoré volontairement : l'outil serveur web_search est spécifique à Anthropic, pas au relais
+        elif provider.id == "cloud":
+            # Les outils métier sont communs ; l'adaptation de protocole reste dans le fournisseur.
+            if str(opts.get("model") or "").startswith("claude-"):
+                opts.pop("model")
+            opts["tools"], opts["tool_handler"] = tools, tool_handler
+            opts.setdefault("max_tokens", 16000 if deep else 8000)
         res = provider.complete(plain, **opts)
         if res.available and res.text:
+            return res
+        if (res.raw or {}).get("tools_used"):
+            return res   # une action a pu réussir avant l'échec réseau : jamais rejouée chez un autre fournisseur
+        if res.error_kind == "refusal" or res.error == "refusal":
             return res
         if provider.id == "claude":
             if res.error_kind in ("quota", "auth"):
@@ -807,8 +964,23 @@ def chat_complete(messages: list[dict], deep: bool = False, web: bool = False, t
 
 
 def deep_available() -> bool:
-    return PROVIDERS["claude"].health()["available"]
+    key = "cloud" if CHAT_ENGINE.get() == "openai" else "claude"
+    return PROVIDERS[key].health()["available"]
+
+
+def engines_status(default_engine: str = "auto") -> dict:
+    """Présence de configuration, sans appel payant ni affirmation que la clé a été testée."""
+    engines = []
+    for engine, pid, label in (("claude", "claude", "Claude"), ("openai", "cloud", "OpenAI")):
+        h = PROVIDERS[pid].health()
+        configured = bool(h["available"])
+        engines.append({"id": engine, "label": label, "configured": configured,
+                        "model": h.get("model") or "", "status": "configured" if configured else "not_configured",
+                        "detail": "Clé configurée ; connexion non testée." if configured else h.get("detail", "Clé absente.")})
+    return {"enabled": settings.llm_enabled, "default_engine": default_engine if default_engine in ENGINE_IDS else "auto",
+            "engines": engines, "collaboration_available": settings.llm_enabled and all(e["configured"] for e in engines)}
 
 
 def providers_health() -> list[dict]:
     return [p.health() for p in PROVIDERS.values()]
+

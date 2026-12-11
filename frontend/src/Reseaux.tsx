@@ -735,10 +735,10 @@ export function Couts() {
   return (
     <div className="page">
       <div className="page-inner">
-        <h1>Coût de Claude</h1>
-        <p className="lede">Ce que chaque réponse consomme, calculé sur les jetons réels. {u.avertissement}</p>
+        <h1>Usage IA</h1>
+        <p className="lede">Jetons et coûts enregistrés pour les moteurs de l'application. {u.avertissement}</p>
         <section className="card-box">
-          <label>Crédit restant (estimé)</label>
+          <label>Crédit Claude restant (estimé)</label>
           {u.reste_usd === null ? (
             <p className="hint">Indique le crédit que tu as rechargé pour voir ce qu'il reste.</p>
           ) : (
@@ -767,7 +767,9 @@ export function Couts() {
               Enregistrer
             </button>
           </div>
+          <p className="hint">Les appels OpenAI sont facturés séparément et ne sont pas déduits du crédit Claude. Leur coût se consulte sur la plateforme OpenAI.</p>
         </section>
+        {u.cout_incomplet && <p className="hint" role="status">Les montants ci-dessous sont partiels : certains appels ne sont pas chiffrés.{u.openai_appels ? ` ${u.openai_appels} appel(s) OpenAI enregistré(s).` : ""}</p>}
         <div className="stat-grid">
           <div className="stat"><span>Aujourd'hui</span><b>{usd(u.aujourdhui_usd)}</b><i>{u.messages_aujourdhui} msg</i></div>
           <div className="stat"><span>7 jours</span><b>{usd(u.semaine_usd)}</b></div>
@@ -790,7 +792,7 @@ export function Couts() {
             <label>D'où vient la dépense (ce mois-ci)</label>
             {u.par_source.map((s) => (
               <div className="toolbar" key={s.source}>
-                <b>{s.source}</b><span className="hint">{s.appels} appel(s)</span><span>{usd(s.cout_usd)}</span>
+                <b>{s.source}</b><span className="hint">{s.appels} appel(s)</span><span>{s.price_known === false ? "Non chiffré" : usd(s.cout_usd)}</span>
               </div>
             ))}
           </section>
@@ -800,12 +802,12 @@ export function Couts() {
             <label>Par modèle</label>
             {u.par_modele.map((m) => (
               <div className="toolbar" key={m.model}>
-                <b>{m.model}</b><span className="hint">{m.messages} msg</span><span>{usd(m.cout_usd)}</span>
+                <b>{m.model}</b><span className="hint">{m.messages} msg</span><span>{m.price_known === false ? "Non chiffré" : usd(m.cout_usd)}</span>
               </div>
             ))}
           </section>
         )}
-        {u.tarif_inconnu && <p className="hint">Certains calculs utilisent un tarif supposé (modèle inconnu).</p>}
+        {u.tarif_inconnu && <p className="hint">Certains appels n'ont pas de tarif vérifié. Consulte la facturation de chaque fournisseur pour le montant exact.</p>}
         {msg && <div className="toast" role="status">{msg}</div>}
       </div>
     </div>

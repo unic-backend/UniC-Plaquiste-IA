@@ -123,6 +123,15 @@ Abstraction `AIProvider` :
 
 Le cloud est prioritaire pour que le téléphone continue de marcher PC éteint.
 
+## ChatGPT et collaboration Claude–OpenAI
+
+Le connecteur existant peut relier **Claude et ChatGPT** aux données et brouillons d'UniC. Dans l'application,
+**Paramètres > Moteurs IA** permet de choisir le moteur principal ; une option dans la conversation lance une
+revue croisée Claude–OpenAI pour une demande précise, avant une seule exécution des outils métier.
+
+Les clés API, le modèle autorisé, le déploiement et la connexion OAuth doivent être configurés pour l'activation réelle.
+Le guide [ChatGPT, OpenAI et Claude](docs/CHATGPT-OPENAI.md) détaille ces étapes, les accès et la facturation séparée.
+
 ---
 
 ## Tests

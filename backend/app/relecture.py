@@ -265,10 +265,10 @@ def _status(text: str) -> None:
 
 def _ask(db, question: str, reply: str, context: str, errors: list[str], tool_results: str = "", unsourced: list[str] | None = None):
     from app import usage
-    from app.ai import PROVIDERS
+    from app.ai import CHAT_ENGINE, PROVIDERS
     from app.config import settings
-    claude = PROVIDERS["claude"]
-    if not claude.health().get("available"):
+    provider = PROVIDERS["cloud" if CHAT_ENGINE.get() == "openai" else "claude"]
+    if not provider.health().get("available"):
         return None
     found = ("\n\nCALCULS FAUX TROUVÉS PAR LE CONTRÔLE AUTOMATIQUE (à corriger, avec tout ce qui en découle) :\n- "
              + "\n- ".join(errors)) if errors else ""
@@ -278,11 +278,12 @@ def _ask(db, question: str, reply: str, context: str, errors: list[str], tool_re
     tools = f"\n\nRÉSULTATS DES OUTILS DE CE TOUR (données exactes) :\n{tool_results[:TOOLS_CHARS]}" if tool_results else ""
     user = (f"CONTEXTE FOURNI À LA RÉDACTION :\n{context[:CONTEXT_CHARS] or '(aucun)'}{tools}\n\nQUESTION DU PATRON :\n{question[:3000]}\n\n"
             f"RÉPONSE À RELIRE :\n{reply}{found}")
-    res = claude.complete([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
-                          model=settings.anthropic_fast_model, effort="medium",   # Sonnet : décision du patron (coût), la relecture reste
-                          max_tokens=min(8000, 1500 + 2 * len(reply)))
+    opts = {"max_tokens": min(8000, 1500 + 2 * len(reply))}
+    if provider.id == "claude":
+        opts.update(model=settings.anthropic_fast_model, effort="medium")
+    res = provider.complete([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], **opts)
     try:
-        usage.record(db, (res.raw or {}).get("usage"), res.model, source="relecture")
+        usage.record(db, (res.raw or {}).get("usage"), res.model, provider=res.provider, source="relecture")
     except Exception:   # noqa: BLE001 — le compteur ne doit jamais faire perdre la relecture
         pass
     return res

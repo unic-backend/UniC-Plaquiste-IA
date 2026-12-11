@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -17,6 +17,7 @@ from app.config import settings
 from app.database import SLOW_QUERIES, get_db
 from app.documents import UploadRejected, process_file, save_upload, search_pages
 from app.models import (
+    AppSetting,
     LearnedAnswer,
     Artifact,
     AuditLog,
@@ -204,6 +205,51 @@ class ChatIn(BaseModel):
     locked: bool = False  # téléphone verrouillé (Hey UniC) : aucune donnée de l'entreprise, aucun outil
     tracking_key: str | None = None  # conversation intégrée à la fiche d'un client du suivi (ou « _all »)
     code: bool = False  # travail de UniC Code : conversation à part (hors de la liste du chat), tous les outils + les développeurs, mode profond
+    engine: Literal["auto", "claude", "openai"] | None = None  # absence = choix enregistré, auto = chaîne historique
+    collaborate: bool = False  # revue croisée payante, uniquement pour cette demande explicite
+
+
+def _default_engine(db: Session) -> str:
+    row = db.get(AppSetting, "chat_engine")
+    return row.value if row and row.value in ai_mod.ENGINE_IDS else "auto"
+
+
+@router.get("/ai/engines")
+def ai_engines(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return ai_mod.engines_status(_default_engine(db))
+
+
+class ChatEngineIn(BaseModel):
+    default_engine: Literal["auto", "claude", "openai"]
+
+
+@router.put("/ai/engines")
+def ai_engine_set(body: ChatEngineIn, db: Session = Depends(get_db), user: User = Depends(require_roles("admin", "manager"))):
+    info = ai_mod.engines_status(body.default_engine)
+    if body.default_engine != "auto" and not next(e["configured"] for e in info["engines"] if e["id"] == body.default_engine):
+        raise HTTPException(422, "Configure d'abord la clé API de ce moteur sur le serveur.")
+    row = db.get(AppSetting, "chat_engine")
+    if row is None:
+        db.add(AppSetting(key="chat_engine", value=body.default_engine))
+    else:
+        row.value = body.default_engine
+    audit(db, user.id, "update", "ai_engine", body.default_engine)
+    db.commit()
+    return info
+
+
+def _chat_engine(db: Session, body: ChatIn) -> str:
+    selected = body.engine or _default_engine(db)
+    info = ai_mod.engines_status(selected)
+    if body.collaborate and body.locked:
+        raise HTTPException(422, "Déverrouille UniC avant de lancer une collaboration sur tes dossiers.")
+    if body.collaborate and not info["collaboration_available"]:
+        raise HTTPException(503, "La collaboration exige les clés API Claude et OpenAI, et l'IA activée.")
+    if selected != "auto":
+        ready = next(e["configured"] for e in info["engines"] if e["id"] == selected)
+        if not info["enabled"] or not ready:
+            raise HTTPException(503, "Le moteur choisi est désactivé ou sa clé API n'est pas configurée.")
+    return selected
 
 
 class TranslateIn(BaseModel):
@@ -384,6 +430,7 @@ def _tracking_conv(db: Session, user: User, key: str) -> Conversation:
 
 
 def _chat_turn(db: Session, user: User, body: ChatIn, on_start=None, steps: list[str] | None = None) -> dict:
+    engine = _chat_engine(db, body)
     if body.tracking_key:
         conv = _tracking_conv(db, user, body.tracking_key)
     elif body.conversation_id:
@@ -413,7 +460,9 @@ def _chat_turn(db: Session, user: User, body: ChatIn, on_start=None, steps: list
     CANCELLED.discard(conv.id)
     RUNNING.add(conv.id)
     try:
-        reply = handle_turn(db, conv, user, text or "Analyse le fichier.", body.file_ids, body.deep, body.voice, body.locked, code=code)
+        with ai_mod.engine_context(engine):
+            reply = handle_turn(db, conv, user, text or "Analyse le fichier.", body.file_ids, body.deep, body.voice, body.locked,
+                                code=code, collaborate=body.collaborate)
     except HTTPException:
         raise
     except ai_mod.Cancelled:   # « Arrêter » : ce qui était déjà fait reste, le reste s'arrête là
@@ -433,6 +482,8 @@ def _chat_turn(db: Session, user: User, body: ChatIn, on_start=None, steps: list
         "structured": reply.structured,
         "artifacts": reply.artifacts,
         "capabilities": reply.capabilities,
+        "engine": engine,
+        "collaboration": body.collaborate,
     }
     if code and steps:
         meta["steps"] = list(dict.fromkeys(steps))[:40]   # ce que l'IA a fait, dans l'ordre (afficher son travail)
