@@ -55,6 +55,8 @@ def cost_of(model: str, rows: list[dict], provider: str = "claude") -> tuple[dic
     known = model in table
     p_in, p_out, p_cache = table.get(model, DEFAULT_PRICE)
     total = {k: sum(r[k] for r in rows) for k in ("input", "output", "cache_read", "cache_write", "web")}
+    if provider in ("cloud", "openai"):
+        return total, 0.0, False   # coût inconnu, jamais estimé au tarif Claude ni déduit du crédit Anthropic
     usd = (total["input"] * p_in + total["output"] * p_out + total["cache_read"] * p_cache
            + total["cache_write"] * p_in * 1.25) / 1_000_000 + total["web"] * WEB_SEARCH_USD
     return total, round(usd, 6), known
@@ -64,7 +66,8 @@ def record(db: Session, rows: list[dict] | None, model: str, provider: str = "cl
     if not rows:
         return
     total, usd, known = cost_of(model, rows, provider=provider)
-    db.add(UsageLog(model=model, input_tokens=total["input"], output_tokens=total["output"],
+    stored_model = "openai:" + model if provider in ("cloud", "openai") else model
+    db.add(UsageLog(model=stored_model, input_tokens=total["input"], output_tokens=total["output"],
                     cache_read_tokens=total["cache_read"], cache_write_tokens=total["cache_write"],
                     web_searches=total["web"], cost_usd=usd, price_known=known, source=source[:24]))
 
@@ -161,11 +164,13 @@ def summary(db: Session, now: datetime | None = None) -> dict:
     week, _ = _sum(db, day0 - timedelta(days=6))
     month, n_month = _sum(db, day0.replace(day=1))
     total, n_total = _sum(db)
-    models = [{"model": m, "messages": n, "cout_usd": round(float(c or 0), 4)} for m, n, c in
-              db.query(UsageLog.model, func.count(UsageLog.id), func.sum(UsageLog.cost_usd)).group_by(UsageLog.model).all()]
+    models = [{"model": m, "messages": n, "cout_usd": round(float(c or 0), 4), "price_known": bool(known),
+               "cout_inconnu": str(m).startswith("openai:")} for m, n, c, known in
+              db.query(UsageLog.model, func.count(UsageLog.id), func.sum(UsageLog.cost_usd), func.min(UsageLog.price_known))
+              .group_by(UsageLog.model).all()]
     # d'où vient l'argent : le mois en cours, par source (les lignes d'avant le suivi détaillé n'ont pas de source)
-    sources = [{"source": s or "(non classé)", "appels": n, "cout_usd": round(float(c or 0), 4)} for s, n, c in
-               db.query(UsageLog.source, func.count(UsageLog.id), func.sum(UsageLog.cost_usd))
+    sources = [{"source": s or "(non classé)", "appels": n, "cout_usd": round(float(c or 0), 4), "price_known": bool(known)} for s, n, c, known in
+               db.query(UsageLog.source, func.count(UsageLog.id), func.sum(UsageLog.cost_usd), func.min(UsageLog.price_known))
                .filter(UsageLog.created_at >= day0.replace(day=1)).group_by(UsageLog.source)
                .order_by(func.sum(UsageLog.cost_usd).desc()).all()]
     days = []
@@ -184,7 +189,10 @@ def summary(db: Session, now: datetime | None = None) -> dict:
             since_dt = None
         spent, _ = _sum(db, since_dt)
         left = round(float(credit) - spent, 4)
-    avg = round(total / n_total, 4) if n_total else 0.0
+    openai_rows = db.query(UsageLog).filter(UsageLog.model.startswith("openai:"))
+    openai_count = openai_rows.count()
+    priced_count = n_total - openai_count
+    avg = round(total / priced_count, 4) if priced_count else 0.0
     return {
         "aujourdhui_usd": round(today, 4), "semaine_usd": round(week, 4), "mois_usd": round(month, 4),
         "total_usd": round(total, 4), "messages_aujourdhui": n_today, "messages_mois": n_month, "messages_total": n_total,
@@ -192,8 +200,12 @@ def summary(db: Session, now: datetime | None = None) -> dict:
         "credit_usd": float(credit) if credit else None, "credit_depuis": since or None, "reste_usd": left,
         "messages_restants_estimes": int(left / avg) if (left and avg and left > 0) else None,
         "tarif_inconnu": bool(db.query(UsageLog).filter(UsageLog.price_known.is_(False)).first()),
+        "openai_appels": openai_count, "openai_cout_usd": None,
+        "cout_incomplet": bool(openai_count),
         "avertissement": ("Estimation au tarif public Anthropic (jetons réels x prix). La facture exacte est sur "
-                          "console.anthropic.com › Usage ; le solde exact aussi."),
+                          "console.anthropic.com › Usage ; le solde exact aussi. "
+                          "Les jetons OpenAI sont suivis séparément ; leur coût n'est pas chiffré ici, ne vaut pas zéro et n'est pas déduit du crédit Claude. "
+                          "Consulte la facturation OpenAI pour le montant exact."),
     }
 
 

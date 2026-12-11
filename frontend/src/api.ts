@@ -207,12 +207,25 @@ export type MemState = {
   avertissement: string | null; recherche: string; portee_conflits: string;
 };
 export type MemConflict = { a: { id: string; text: string }; b: { id: string; text: string }; raison: string };
+export type AIEngine = "auto" | "claude" | "openai";
+export type AIEnginesStatus = {
+  enabled: boolean;
+  default_engine: AIEngine;
+  engines: { id: "claude" | "openai"; label: string; configured: boolean; model: string; status: string; detail: string }[];
+  collaboration_available: boolean;
+};
+export type ChatRequest = {
+  message: string; conversation_id?: string; file_ids?: string[]; deep?: boolean;
+  voice?: boolean; locked?: boolean; code?: boolean;
+  engine?: AIEngine; collaborate?: boolean;
+};
 export type Usage = {
   aujourdhui_usd: number; semaine_usd: number; mois_usd: number; total_usd: number; moyenne_par_message_usd: number;
   messages_aujourdhui: number; messages_mois: number; messages_total: number;
-  par_modele: { model: string; messages: number; cout_usd: number }[];
-  par_source: { source: string; appels: number; cout_usd: number }[]; jours: { jour: string; cout_usd: number }[];
+  par_modele: { model: string; messages: number; cout_usd: number; price_known?: boolean }[];
+  par_source: { source: string; appels: number; cout_usd: number; price_known?: boolean }[]; jours: { jour: string; cout_usd: number }[];
   credit_usd: number | null; reste_usd: number | null; messages_restants_estimes: number | null; tarif_inconnu: boolean; avertissement: string;
+  openai_appels?: number; openai_cout_usd?: number | null; cout_incomplet?: boolean;
 };
 export type JournalRow = { id: string; at: string | null; action: string; label: string; target: string; details: string };
 
@@ -385,11 +398,13 @@ export const api = {
     request<Conv>(`/api/conversations/${id}`, { method: "PATCH", ...json(b) }),
   deleteConversation: (id: string) =>
     request(`/api/conversations/${id}`, { method: "DELETE" }),
-  chat: (body: { message: string; conversation_id?: string; file_ids?: string[]; deep?: boolean }) =>
+  aiEngines: () => request<AIEnginesStatus>("/api/ai/engines"),
+  setAIEngine: (default_engine: AIEngine) => request<AIEnginesStatus>("/api/ai/engines", { method: "PUT", body: JSON.stringify({ default_engine }) }),
+  chat: (body: ChatRequest) =>
     request<ChatOut>("/api/chat", { method: "POST", body: JSON.stringify(body) }),
   /** Réponse en flux : statut + texte au fil de l'eau. Si le flux ne démarre pas, repli sur la réponse d'un bloc. */
   chatStream: async (
-    body: { message: string; conversation_id?: string; file_ids?: string[]; deep?: boolean; voice?: boolean; locked?: boolean; code?: boolean },
+    body: ChatRequest,
     on: (ev: { t: "status" | "delta" | "reset" | "conv"; text?: string; conversation_id?: string }) => void,
     signal?: AbortSignal,
   ): Promise<ChatOut & { streamed: boolean }> => {
@@ -710,3 +725,4 @@ async function downloadAuthInner(url: string, filename: string) {
   a.click();
   URL.revokeObjectURL(a.href);
 }
+

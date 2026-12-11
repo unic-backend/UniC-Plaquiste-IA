@@ -50,7 +50,7 @@ import { pickGreeting, type Greeting } from "./greetings";
 import { md } from "./markdown";
 import { queueMessage, readOutbox, takeQueued, useOnline } from "./offline";
 import UpdateBanner from "./UpdateBanner";
-import { api, net, AuthError, Interrupted, Stopped, authStatus, clearConnection, DEFAULT_SERVER, getSavedEmail, loginWithPassword, setAccount, signOut, downloadAuth, fetchBlobUrl, shareText, getCode, getServer, hasServerField, isNative, needsServer, saveConnection, type ChatMessage, type Conv, type Usage, type User } from "./api";
+import { api, net, AuthError, Interrupted, Stopped, authStatus, clearConnection, DEFAULT_SERVER, getSavedEmail, loginWithPassword, setAccount, signOut, downloadAuth, fetchBlobUrl, shareText, getCode, getServer, hasServerField, isNative, needsServer, saveConnection, type AIEngine, type AIEnginesStatus, type ChatMessage, type Conv, type Usage, type User } from "./api";
 
 function Logo({ size = 28 }: { size?: number }) {
   return (
@@ -671,6 +671,12 @@ function Shell({ user, children }: { user: User; children: React.ReactNode }) {
   );
 }
 
+const AI_ENGINE_OPTIONS: { id: AIEngine; label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "claude", label: "Claude" },
+  { id: "openai", label: "OpenAI" },
+];
+const engineLabel = (engine: AIEngine) => AI_ENGINE_OPTIONS.find((o) => o.id === engine)?.label || "Auto";
 const RECENT = 60;   // messages affichés à l'ouverture d'une conversation ; les précédents sur demande
 
 function Chat({ initialId }: { initialId?: string }) {
@@ -691,7 +697,20 @@ function Chat({ initialId }: { initialId?: string }) {
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState<{ status: string; text: string }>({ status: "", text: "" });
   const [pending, setPending] = useState<File[]>([]);
-  const [deep, setDeep] = useState(false);   // « Normal » par défaut (Profond = Opus, environ 0,20 $ le message) ; le patron l'active au besoin
+  const [deep, setDeep] = useState(false);   // la réflexion approfondie se choisit pour une demande
+  const [engines, setEngines] = useState<AIEnginesStatus | null>(null);
+  const [engineError, setEngineError] = useState("");
+  const [engine, setEngine] = useState<AIEngine | undefined>(undefined);
+  const [collaborate, setCollaborate] = useState(false);
+  const engineDetails = useRef<HTMLDetailsElement>(null);
+  const [loadingEngines, setLoadingEngines] = useState(false);
+  const loadEngines = useCallback(() => {
+    setLoadingEngines(true); setEngineError("");
+    api.aiEngines().then(setEngines).catch(() => setEngineError("Le choix des moteurs est indisponible. Le réglage du serveur reste utilisé."))
+      .finally(() => setLoadingEngines(false));
+  }, []);
+  useEffect(() => { loadEngines(); }, [loadEngines]);
+  const selectedEngine = engine ?? engines?.default_engine ?? "auto";
   const [rec, setRec] = useState(false);
   const dictation = useRef<AbortController | null>(null);   // dictée native en cours : l'abandonner l'arrête tout de suite
   useEffect(() => () => dictation.current?.abort(), []);   // on quitte l'écran : le micro se referme
@@ -811,6 +830,7 @@ function Chat({ initialId }: { initialId?: string }) {
     if (!msg && pending.length === 0) { setNotice("Écrivez ou dictez un message d'abord."); return; }
     if (busy) return;
     if (!navigator.onLine) {   // sans réseau : texte gardé sur l'appareil, envoyé au retour ; fichiers impossibles
+      if (engine !== undefined || collaborate) { setNotice("Reconnecte-toi avant d'envoyer une demande avec un moteur choisi ou une collaboration."); return; }
       if (pending.length) { setNotice("Pas de réseau : les fichiers ne peuvent pas partir. Réessayez avec du réseau."); return; }
       const n = queueMessage(msg);
       setText("");
@@ -843,7 +863,10 @@ function Chat({ initialId }: { initialId?: string }) {
       }
       setLive({ status: "", text: "" });
       started = true;
-      const out = await api.chatStream({ message: msg || "Analyse le fichier.", conversation_id: cid, file_ids, deep }, (ev) => {
+      // Ces choix n'autorisent que cette demande, y compris si la connexion est ensuite interrompue.
+      setEngine(undefined); setCollaborate(false);
+      if (engineDetails.current) engineDetails.current.open = false;
+      const out = await api.chatStream({ message: msg || "Analyse le fichier.", conversation_id: cid, file_ids, deep, engine, collaborate }, (ev) => {
         if (ev.t === "conv") inflight.current = ev.conversation_id;
         else if (ev.t === "status") setLive((l) => ({ ...l, status: ev.text || "" }));
         else if (ev.t === "delta") setLive((l) => ({ ...l, text: l.text + (ev.text || "") }));
@@ -1018,6 +1041,34 @@ function Chat({ initialId }: { initialId?: string }) {
         <div className="composer">
           <AttachRow items={pending.map((f) => ({ name: f.name, mime: f.type, file: f }))} className="pending"
             onRemove={(i) => setPending((p) => p.filter((_, j) => j !== i))} />
+          <details ref={engineDetails} style={{ padding: "4px 12px" }}>
+            <summary className="hint">Moteur : {engineLabel(selectedEngine)}{collaborate ? " · Collaboration Claude + OpenAI" : ""}</summary>
+            <div className="prefs" style={{ maxHeight: "min(42vh, 320px)", overflowY: "auto" }}>
+            {engines && (
+              <>
+                <div className="seg" role="group" aria-label="Moteur pour cette demande">
+                  {AI_ENGINE_OPTIONS.map((o) => (
+                    <button key={o.id} type="button" className={selectedEngine === o.id ? "on" : ""} aria-pressed={selectedEngine === o.id}
+                      disabled={busy || !engines.enabled || (o.id !== "auto" && !engines.engines.find((e) => e.id === o.id)?.configured)}
+                      onClick={() => setEngine(o.id)}>{o.label}</button>
+                  ))}
+                </div>
+                <p className="hint">Ce choix s'applique à la prochaine demande. Par défaut : {engineLabel(engines.default_engine)}.</p>
+                <label className="check-row">
+                  <input type="checkbox" checked={collaborate} disabled={busy || !engines.enabled || !engines.collaboration_available}
+                    onChange={(e) => setCollaborate(e.target.checked)} />
+                  Faire travailler Claude et OpenAI ensemble sur cette demande
+                </label>
+                <p className="hint">{!engines.enabled ? "Les appels IA sont coupés sur le serveur." : !engines.collaboration_available
+                  ? "La collaboration nécessite Claude et OpenAI configurés sur le serveur."
+                  : "Les deux moteurs analysent le dossier, puis un seul réalise les actions. La collaboration ajoute des appels API payants."}</p>
+                <p className="hint"><Link to="/parametres">Régler les moteurs par défaut</Link> · Les API sont facturées séparément des abonnements Claude et ChatGPT.</p>
+              </>
+            )}
+            {engineError && <p className="hint" role="status">{engineError}</p>}
+            <button className="btn btn-ghost btn-small" type="button" disabled={busy || loadingEngines} onClick={loadEngines}>{loadingEngines ? "Chargement…" : "Actualiser les moteurs"}</button>
+            </div>
+          </details>
           <textarea
             ref={taRef}
             rows={1}
@@ -1036,7 +1087,7 @@ function Chat({ initialId }: { initialId?: string }) {
           <div className="composer-bar">
             <button className="tool round" aria-label="Ajouter du contexte" onClick={() => setSheet(true)}><I.Plus /></button>
             <button className={`mode-chip ${deep ? "on" : ""}`} aria-pressed={deep} onClick={() => setDeep((d) => !d)}
-              title="Réflexion profonde (Claude Opus), pour cette question">
+              title="Réflexion approfondie pour cette question">
               {deep ? <><I.Sparkle size={16} /> Profond</> : "Normal"}
             </button>
             {pending.length > 0 && <span className="grow">{pending.length} fichier(s)</span>}
@@ -1795,7 +1846,7 @@ const HUB: { title: string; items: HubItem[] }[] = [
       { to: "/reseaux", title: "Réseaux & avis", text: "Publications, avis Google, site" },
       { to: "/voix", title: "Voix", text: "Écouter les réponses : voix du téléphone, ElevenLabs, ta voix" },
       { to: "/higgsfield", title: "Higgsfield", text: "Créer des images (rendus de pièces, styles) depuis la conversation" },
-      { to: "/claude", title: "Claude", text: "Brancher Claude (claude.ai, téléphone, ordinateur) sur UniC IA" },
+      { to: "/claude", title: "Claude & ChatGPT", text: "Connecter tes assistants aux données et brouillons d'UniC IA" },
     ],
   },
   {
@@ -1804,7 +1855,7 @@ const HUB: { title: string; items: HubItem[] }[] = [
       { to: "/memoire", title: "Mémoire", text: "Ce que l'IA a appris de vous" },
       { to: "/bibliotheque", title: "Bibliothèque", text: "Tes sources (livres, PDF, liens) que l'IA consulte en premier" },
       { to: "/journal", title: "Journal", text: "Ce que l'IA a fait, heure par heure" },
-      { to: "/couts", title: "Coût de Claude", text: "Crédit restant, coût par message et par jour" },
+      { to: "/couts", title: "Usage IA", text: "Crédit Claude, usage des modèles et coûts disponibles" },
       { to: "/sante", title: "Moteur & santé", text: "État de l'IA, du serveur, des connecteurs" },
       { to: "/atelier", title: "Atelier", text: "UniC se vérifie, se corrige et crée ses agents" },
       { to: "/unic-code", title: "UniC Code", text: "Claude Code : sites, jeux, applis, scripts, et le code de ton IA" },
@@ -1883,6 +1934,65 @@ function PrefsCard() {
   );
 }
 
+/** Préférence persistée côté serveur ; aucun appel à un moteur n'est déclenché ici. */
+function AIEngineCard() {
+  const [s, setS] = useState<AIEnginesStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const load = useCallback(() => {
+    setErr("");
+    api.aiEngines().then(setS).catch((e) => setErr(e?.message || "Impossible de charger les moteurs."));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const choose = async (engine: AIEngine) => {
+    if (!s || busy || engine === s.default_engine) return;
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      setS(await api.setAIEngine(engine));
+      setMsg(`Moteur par défaut enregistré : ${engineLabel(engine)}.`);
+    } catch (e: any) { setErr(e?.message || "Impossible d'enregistrer le moteur."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section className="card-box prefs" aria-labelledby="ai-engines-title">
+      <h2 id="ai-engines-title">Moteurs IA</h2>
+      <p className="hint">Choisis le moteur qui répond dans l'application. Tu peux changer ce choix pour une demande depuis la conversation.</p>
+      {s ? (
+        <>
+          <div className="seg" role="group" aria-label="Moteur IA par défaut">
+            {AI_ENGINE_OPTIONS.map((o) => (
+              <button key={o.id} type="button" className={s.default_engine === o.id ? "on" : ""} aria-pressed={s.default_engine === o.id}
+                disabled={busy || (o.id !== "auto" && !s.engines.find((e) => e.id === o.id)?.configured)}
+                onClick={() => choose(o.id)}>{o.label}</button>
+            ))}
+          </div>
+          <p className="hint">Auto suit l'ordre des moteurs configurés sur le serveur. Choisir Claude ou OpenAI réserve la réponse principale au moteur sélectionné.</p>
+          <p className="hint">Les outils spécialisés, comme la voix, la vision ou la recherche, gardent leurs fournisseurs configurés.</p>
+          {!s.enabled && <p className="hint">Les appels IA sont actuellement coupés sur le serveur.</p>}
+          <div className="hub-grid">
+            {s.engines.map((e) => (
+              <div className="hub-item" key={e.id}>
+                <b>{e.label} · {e.configured ? "Configuré" : "À configurer"}</b>
+                {e.model && <span>Modèle : {e.model}</span>}
+                <span>{e.detail}</span>
+              </div>
+            ))}
+          </div>
+          <p className="hint">{s.collaboration_available
+            ? "La collaboration Claude + OpenAI se choisit pour chaque demande, dans le menu du moteur de la conversation."
+            : "Pour activer la collaboration, Claude et OpenAI doivent être configurés et les appels IA autorisés sur le serveur."}</p>
+        </>
+      ) : !err && <p className="hint">Chargement…</p>}
+      <p className="hint">Les appels aux API Claude et OpenAI sont facturés à l'usage, séparément des abonnements Claude et ChatGPT. La collaboration ajoute les analyses des deux moteurs.</p>
+      <p className="hint">Le crédit affiché dans UniC concerne Claude. Consulte la facturation OpenAI sur sa plateforme ; elle n'est pas déduite de ce crédit.</p>
+      {msg && <p className="hint" role="status">{msg}</p>}
+      {err && <p className="error" role="alert">{err}</p>}
+      <button className="btn btn-ghost btn-small" type="button" disabled={busy} onClick={load}>Actualiser les moteurs</button>
+    </section>
+  );
+}
+
 function SettingsHub() {
   return (
     <div className="page">
@@ -1893,6 +2003,7 @@ function SettingsHub() {
         </p>
         <CreditBadge />
         <PrefsCard />
+        <AIEngineCard />
         {HUB.map((g) => (
           <section key={g.title}>
             <h3>{g.title}</h3>
