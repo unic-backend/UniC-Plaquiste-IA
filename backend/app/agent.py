@@ -176,7 +176,7 @@ TOOLS: list[dict] = [
     {
         "name": "calculate_materials",
         "description": ("Calcule les quantités de matériaux avec formules visibles (aucun prix inventé). "
-                        "method='unic' = ratios réels du patron (surface en m², cloisons fermées) ; 'generic' = formules standard. "
+                        "method='unic' = ratios réels du patron, CLOISONS seulement (surface en m², cloisons fermées) ; plafond et autres ouvrages : formules standard, même avec 'unic'. 'generic' = formules standard. "
                         "Le résultat est gardé pour create_quote / create_purchase_order / create_delivery_note."),
         "input_schema": {"type": "object", "properties": {
             "kind": {"type": "string", "enum": ["partition", "ceiling", "paint", "plaster", "surface", "a_preciser", "moulure"],
@@ -1995,7 +1995,7 @@ class AgentSession:
         if entraxe_cm in (50, 60) and kind == "partition":   # cloison : montants tous les 60 cm (debout) ou 50 cm (couchée)
             cfg["stud_spacing"] = entraxe_cm / 100
         try:
-            if method == "unic":
+            if method == "unic" and kind == "partition":   # ratios UniC = cloisons seulement (plafond 4x4 donnait des montants)
                 surface = (sum(a * b for a, b, _ in rects) if rects else None) or area_m2 or ((length_m or 0) * (height_m or width_m or 0)) or None
                 if not surface:
                     raise ConnectorError("Surface manquante (area_m2, ou longueur × hauteur).", 400)
@@ -2062,6 +2062,8 @@ class AgentSession:
                 res = calc.calculate_surface(length_m, height_m or width_m)
         except ValueError as exc:
             raise ConnectorError(str(exc), 400)
+        if method == "unic" and kind != "partition":   # pas de ratios UniC pour cet ouvrage : formules standard, et on le dit
+            res.assumptions.append("Méthode UniC = ratios de cloison (chantier de référence) : cet ouvrage est calculé avec les formules standard.")
         if decor_style and res.kind == "ceiling" and res.quantities:   # l'idée de plafond choisie par le client devient des quantités
             try:
                 calc.add_decor(res, decor_style, retombee_m=retombee_m, board_width=cfg["board_width"], board_height=cfg["board_height"],
